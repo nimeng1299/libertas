@@ -4,7 +4,15 @@ on:
   schedule:
     # 00:17 Asia/Shanghai, checking the previous calendar day.
     - cron: '17 16 * * *'
+  # Manual runs publish right away instead of waiting for the next cron tick:
+  # with no input they build the current default-branch HEAD, with a date they
+  # build the last commit on or before the end of that day (backfill).
   workflow_dispatch:
+    inputs:
+      date:
+        description: 'Asia/Shanghai date (YYYY-MM-DD) used in the tag. Leave empty to release the current default-branch HEAD now.'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -30,34 +38,78 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check yesterday's commits and release
+      - name: Decide what to release
         id: check
         uses: actions/github-script@v8
         with:
           script: |
             const { execFileSync } = require('node:child_process');
-            const today = new Date(Date.now() + 8 * 60 * 60 * 1000);
-            today.setUTCHours(0, 0, 0, 0);
-            const until = today.getTime() / 1000 - 8 * 60 * 60;
-            const since = until - 24 * 60 * 60;
-            const date = new Date(today.getTime() - 24 * 60 * 60 * 1000)
-              .toISOString().slice(0, 10);
-            const tag = `daily-${date}`;
+
+            const DAY = 24 * 60 * 60;
+            const TZ = 8 * 60 * 60;
+            const manual = context.eventName === 'workflow_dispatch';
+            const requestedDate = (context.payload.inputs?.date || '').trim();
 
             core.setOutput('should_release', 'false');
+
+            if (requestedDate && !/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
+              core.setFailed(`Invalid date input "${requestedDate}"; expected YYYY-MM-DD.`);
+              return;
+            }
+
+            const now = Date.now() / 1000;
+            // Unix timestamp of 00:00 Asia/Shanghai today.
+            const todayStart = Math.floor((now + TZ) / DAY) * DAY - TZ;
+            const today = new Date((todayStart + TZ) * 1000).toISOString().slice(0, 10);
+
+            if (requestedDate > today) {
+              core.setFailed(`Date ${requestedDate} is in the future (today is ${today} in Asia/Shanghai).`);
+              return;
+            }
+
+            // Scheduled runs look at the previous calendar day only, so the tag and
+            // the JAR always describe the same snapshot. A manual run is an explicit
+            // "release this now": it takes the newest default-branch commit before
+            // the end of the chosen day, which is the tip unless a date backfills.
+            let date;
+            let since;
+            let until;
+            const requireWindow = !manual;
+
+            if (manual && !requestedDate) {
+              date = today;
+              since = todayStart;
+              until = now + 1;
+            } else if (requestedDate) {
+              since = Date.parse(`${requestedDate}T00:00:00Z`) / 1000 - TZ;
+              until = since + DAY;
+              date = requestedDate;
+            } else {
+              until = todayStart;
+              since = until - DAY;
+              date = new Date((since + TZ) * 1000).toISOString().slice(0, 10);
+            }
+            const tag = `daily-${date}`;
+
             core.setOutput('date', date);
             core.setOutput('tag', tag);
 
             // First-parent history tracks changes that reached the default branch.
-            // Exclude today's commits so the tag and JAR describe the same snapshot.
             const history = execFileSync('git', [
-              'log', '--first-parent', '--format=%H %ct'
+              'log', '--first-parent', '--format=%H %ct', 'HEAD'
             ], { encoding: 'utf8' });
             const commit = history.trim().split('\n')
               .map(line => line.split(' '))
-              .find(([, timestamp]) => Number(timestamp) >= since && Number(timestamp) < until)?.[0];
+              .find(([, timestamp]) => {
+                const time = Number(timestamp);
+                return time < until && (!requireWindow || time >= since);
+              })?.[0];
 
             if (!commit) {
+              if (manual) {
+                core.setFailed(`No default-branch commit found for ${date} (Asia/Shanghai).`);
+                return;
+              }
               await core.summary.addRaw(`No default-branch updates on ${date} (Asia/Shanghai); skipped.`).write();
               return;
             }
@@ -68,15 +120,22 @@ jobs:
                 ...context.repo, tag
               });
               if (!release.draft) {
-                await core.summary.addRaw(`Release ${tag} already exists; skipped.`).write();
-                return;
+                if (!manual) {
+                  await core.summary.addRaw(`Release ${tag} already exists; skipped.`).write();
+                  return;
+                }
+                // Manual runs are also the rebuild path: the publish step replaces assets.
+                core.notice(`Release ${tag} already exists; rebuilding and replacing its assets.`);
               }
             } catch (error) {
               if (error.status !== 404) throw error;
             }
 
             core.setOutput('should_release', 'true');
-            await core.summary.addRaw(`Build ${tag} from commit ${commit} (Asia/Shanghai).`).write();
+            const mode = manual
+              ? (requestedDate ? `manual backfill for ${date}` : 'manual release of the current HEAD')
+              : 'scheduled';
+            await core.summary.addRaw(`Build ${tag} from commit ${commit} (${mode}, Asia/Shanghai).`).write();
 
   release:
     needs: check
@@ -136,4 +195,9 @@ jobs:
               --draft --prerelease --latest=false
           fi
           gh release upload "$VERSION" "${jars[@]}" --clobber
-          gh release edit "$VERSION" --draft=false --prerelease --latest=false
+          # Also refreshes title/notes on a manual rebuild so they name the commit
+          # the uploaded JARs actually came from.
+          gh release edit "$VERSION" \
+            --title "Daily build $BUILD_DATE" \
+            --notes "Daily build for $BUILD_DATE (Asia/Shanghai). Source commit: $BUILD_COMMIT." \
+            --draft=false --prerelease --latest=false
