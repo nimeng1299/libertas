@@ -19,10 +19,10 @@ import neuvillette.libertas.Libertas;
 /// 棉签 (cottonSwab) - 采样工具: 右键生物把该生物记录在签上, 已有记录则覆盖更新;
 /// 潜行右键空气擦除记录. boss 类生物 (IBossDisplayData) 无法被记录.
 ///
-/// 记录存于 ItemStack NBT (EntityList 注册 id, 如 "Zombie"), 服务端落账;
-/// 1.7.10 只要 getShareTag() 为真 (默认) 就会把完整 NBT 随背包/手部同步包发给客户端,
-/// tooltip 可直接在客户端读取. 聊天反馈用 ChatComponentTranslation 发 key,
-/// 由客户端按自己的语言渲染 (含嵌套的 entity.<id>.name).
+/// 记录存于 ItemStack NBT (EntityList 注册 id, 如 "Zombie"), 服务端落账; 物品槽位的 NBT 变化由
+/// EntityPlayerMP#onUpdate 里的 openContainer.detectAndSendChanges 自动推给客户端, tooltip 直接读客户端那份.
+/// 注意写入对象必须用 {@link #writableHeldStack} 取, 不能直接写回调参数 (创造模式下那是副本).
+/// 聊天反馈用 ChatComponentTranslation 发 key, 由客户端按自己的语言渲染 (含嵌套的 entity.<id>.name).
 public class ItemCottonSwab extends Item {
 
     /// NBT key: 当前记录的生物 (EntityList 注册 id).
@@ -54,7 +54,7 @@ public class ItemCottonSwab extends Item {
             return true;
         }
 
-        stack.setTagInfo(NBT_RECORDED_ENTITY, new NBTTagString(id));
+        writableHeldStack(stack, player).setTagInfo(NBT_RECORDED_ENTITY, new NBTTagString(id));
         player.addChatMessage(
             new ChatComponentTranslation(
                 "msg.libertas.cottonSwab.recorded",
@@ -66,8 +66,9 @@ public class ItemCottonSwab extends Item {
     public ItemStack onItemRightClick(ItemStack stack, World world, EntityPlayer player) {
         if (player.isSneaking()) {
             if (!world.isRemote) {
-                if (getRecordedEntity(stack) != null) {
-                    stack.getTagCompound()
+                final ItemStack writable = writableHeldStack(stack, player);
+                if (getRecordedEntity(writable) != null) {
+                    writable.getTagCompound()
                         .removeTag(NBT_RECORDED_ENTITY);
                     player.addChatMessage(new ChatComponentTranslation("msg.libertas.cottonSwab.cleared"));
                 } else {
@@ -77,6 +78,18 @@ public class ItemCottonSwab extends Item {
             player.swingItem();
         }
         return stack;
+    }
+
+    /// 取"真正写得进去"的那份棉签。1.7.10 的 EntityPlayer#interactWith 在**创造模式**下会把
+    /// 手持物品 copy() 一份传给 itemInteractionForEntity:
+    ///
+    /// `if (this.capabilities.isCreativeMode) itemstack = itemstack1;` (itemstack1 是 copy)
+    ///
+    /// 往这个副本上写 NBT 会在方法返回后随副本一起被丢掉 —— 表现就是"聊天栏说记录成功,
+    /// 签上/刷怪笼里却是空的"。所以拿玩家手上真正的那份来写, 副本只当兜底。
+    private static ItemStack writableHeldStack(ItemStack stack, EntityPlayer player) {
+        final ItemStack held = player.getCurrentEquippedItem();
+        return held != null && held.getItem() == stack.getItem() ? held : stack;
     }
 
     @Override
