@@ -4,9 +4,7 @@
 	"package": "neuvillette.libertas.mixin",
 	"compatibilityLevel": "JAVA_8",
 	"refmap": "mixins.libertas.refmap.json",
-	"mixins": [
-		"TileEntityAltarMixin"
-	],
+	"mixins": [],
 	"client": [
 		"client.VideoOptionsScreenMixin"
 	],
