@@ -304,6 +304,13 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
     // 取料（TC 的台座/矩阵原料池合并为总线物品池，多余物品不阻碍匹配），要素从
     // 熔炼仓抽取，产物进输出总线；并行 1（每轮只做一次注魔），固定 100 tick。
     // 不做研究解锁与不稳定度判定（机器合成无玩家参与）。
+    //
+    // 取料分三步：只读判定配方 → 校验要素 → 真正扣料。
+    // 之所以要先判定再扣料：早期实现是"先试探性扣料、要素不足再归还"，而归还只在
+    // 配方原料齐备时才会发生。要素不足的机器会每 tick 走一遍"扣料/归还"，此时玩家只要
+    // 从输入总线拿走任意一件非核心物品（组件），配方就变成"中心物品够、组件不齐"，
+    // 于是试探性扣掉的中心物品直接进了失败分支被丢掉——表现就是"拿起非核心物品，
+    // 核心物品被吃掉"。现在要素不足时总线一个物品都不会动，没有再归还的必要。
     // -----------------------------------------------------------------------
 
     @Override
@@ -318,33 +325,38 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
             }
         }
 
-        // 单次处理：找到一个原料齐备的配方即停
-        final InfusionRecipe recipe = findAndConsumeRecipe();
-        if (recipe != null) {
-            AspectList missing = computeDeficit(recipe.getAspects(), available);
-            if (missing.size() > 0) {
-                rollbackLastConsumption();
-                return new ResultInsufficientEssentia(missing);
-            }
-            drainEssentia(recipe.getAspects(), available);
-            for (MTEHatchInputBus bus : mInputBusses) {
-                bus.getBaseMetaTileEntity()
-                    .markDirty();
-            }
-            mOutputItems = new ItemStack[] { ((ItemStack) recipe.getRecipeOutput()).copy() };
-            mMaxProgresstime = DURATION_TICKS;
-            mEfficiency = 10000;
-            mEfficiencyIncrease = 10000;
-            return CheckRecipeResultRegistry.SUCCESSFUL;
+        // 第一步：只读判定，找到第一个原料齐备的配方（不动任何真实库存）
+        final InfusionRecipe recipe = findMatchingRecipe();
+        if (recipe == null) return CheckRecipeResultRegistry.NO_RECIPE;
+
+        // 第二步：要素不够就只报缺口，总线上的物品原封不动
+        AspectList missing = computeDeficit(recipe.getAspects(), available);
+        if (missing.size() > 0) return new ResultInsufficientEssentia(missing);
+
+        // 第三步：要素齐备才真正扣料（中途失败则整体归还，不会凭空吞物品）
+        if (!consumeRecipeItems(recipe)) return CheckRecipeResultRegistry.NO_RECIPE;
+
+        drainEssentia(recipe.getAspects(), available);
+        for (MTEHatchInputBus bus : mInputBusses) {
+            bus.getBaseMetaTileEntity()
+                .markDirty();
         }
-        return CheckRecipeResultRegistry.NO_RECIPE;
+        mOutputItems = new ItemStack[] { ((ItemStack) recipe.getRecipeOutput()).copy() };
+        mMaxProgresstime = DURATION_TICKS;
+        mEfficiency = 10000;
+        mEfficiencyIncrease = 10000;
+        return CheckRecipeResultRegistry.SUCCESSFUL;
     }
 
     /**
-     * 遍历神秘注魔配方，找到第一个原料齐备（中心物品 + 全部组件）的配方并立即从输入总线扣料；
-     * 扣料的槽位记录在 {@link #mLastConsumption} 里，要素不足时用 {@link #rollbackLastConsumption()} 归还。
+     * 遍历神秘注魔配方，返回第一个原料齐备（中心物品 + 全部组件都能从输入总线凑齐）的配方。
+     *
+     * <p>
+     * 判定完全在 {@link InputSnapshot} 这份只读快照上模拟取料，不碰真实库存：要素不足的机器
+     * 每 tick 都会跑一遍本方法，这样总线既不会掉物品，也不会被反复标脏/刷新 GUI。
      */
-    private InfusionRecipe findAndConsumeRecipe() {
+    private InfusionRecipe findMatchingRecipe() {
+        final InputSnapshot snapshot = new InputSnapshot(mInputBusses);
         for (Object recipeObject : ThaumcraftApi.getCraftingRecipes()) {
             if (!(recipeObject instanceof InfusionRecipe recipe)) continue;
             if (!(recipe.getRecipeOutput() instanceof ItemStack)) continue;
@@ -352,26 +364,47 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
             final ItemStack[] components = recipe.getComponents();
             if (central == null || components == null) continue;
 
-            mLastConsumption.clear();
-            if (!takeOne(central)) {
-                mLastConsumption.clear();
-                continue;
-            }
+            // 每个配方都从"总线当前存货"重新模拟，前一个配方试探出的结果不带进下一个
+            snapshot.reset();
+            if (!snapshot.take(central)) continue;
             boolean complete = true;
             for (ItemStack component : components) {
                 // TC 组件数组里的 null 是"任意物品"通配位
-                if (!takeOne(component)) {
+                if (!snapshot.take(component)) {
                     complete = false;
                     break;
                 }
             }
             if (complete) return recipe;
-            mLastConsumption.clear();
         }
         return null;
     }
 
-    /** 最近一次 findAndConsumeRecipe 扣掉的槽位（同一槽位可能被多次取用，按次记录），用于整体回滚。 */
+    /**
+     * 真正从输入总线扣掉配方的中心物品与全部组件。理论上 {@link #findMatchingRecipe()} 已经保证
+     * 取得到；万一中途取不到（例如期间库存被改动），已扣掉的部分通过
+     * {@link #rollbackLastConsumption()} 整体归还，绝不留半截扣料。
+     */
+    private boolean consumeRecipeItems(InfusionRecipe recipe) {
+        mLastConsumption.clear();
+        boolean complete = takeOne(recipe.getRecipeInput());
+        if (complete) {
+            for (ItemStack component : recipe.getComponents()) {
+                if (!takeOne(component)) {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if (!complete) {
+            rollbackLastConsumption();
+            return false;
+        }
+        mLastConsumption.clear();
+        return true;
+    }
+
+    /** 最近一次 {@link #consumeRecipeItems} 扣掉的槽位（同一槽位可能被多次取用，按次记录），用于整体回滚。 */
     private final List<ConsumedSlot> mLastConsumption = new ArrayList<>();
 
     /**
@@ -381,6 +414,8 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
     private boolean takeOne(ItemStack expected) {
         for (MTEHatchInputBus bus : mInputBusses) {
             for (int slot = 0; slot < bus.mInventory.length; slot++) {
+                // 编程电路槽是玩家的配置位，不参与配方取料（与 InputSnapshot 保持一致的取料范围）
+                if (!bus.isValidSlot(slot)) continue;
                 ItemStack stack = bus.mInventory[slot];
                 if (stack == null || stack.stackSize <= 0) continue;
                 if (expected != null && !matchesRecipeStack(stack, expected)) continue;
@@ -392,12 +427,31 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
         return false;
     }
 
+    /**
+     * 把 {@link #mLastConsumption} 里扣掉的物品一件件还回去。
+     *
+     * <p>
+     * 归还以"被扣减的那个 ItemStack 实例"为准：槽位空了就把它放回原槽位，槽位里仍是它就只把数量加回来；
+     * 若原槽位已经被别的东西占住（正常流程不会发生，属于兜底），则退回栈大小并找第一个空槽存放，
+     * 保证物品不会因为找不到位置而凭空消失。
+     */
     private void rollbackLastConsumption() {
         for (ConsumedSlot consumed : mLastConsumption) {
-            if (consumed.bus.mInventory[consumed.slot] == null) {
-                consumed.bus.mInventory[consumed.slot] = consumed.stack;
-            }
             consumed.stack.stackSize++;
+            ItemStack inSlot = consumed.bus.mInventory[consumed.slot];
+            if (inSlot == consumed.stack) continue;
+            if (inSlot == null) {
+                consumed.bus.mInventory[consumed.slot] = consumed.stack;
+                continue;
+            }
+            // 原槽位被占：另找一个空槽放回（没有空槽时该物品仍留在被扣减的实例里，不会被吞掉）
+            for (int slot = 0; slot < consumed.bus.mInventory.length; slot++) {
+                if (!consumed.bus.isValidSlot(slot)) continue;
+                if (consumed.bus.mInventory[slot] == null) {
+                    consumed.bus.mInventory[slot] = consumed.stack;
+                    break;
+                }
+            }
         }
         mLastConsumption.clear();
     }
@@ -413,6 +467,57 @@ public class MTERunewovenPact extends MTELibertasMultiBlockBase<MTERunewovenPact
             this.bus = bus;
             this.slot = slot;
             this.stack = stack;
+        }
+    }
+
+    /**
+     * 输入总线的只读盘点：记下每一格可消耗物品及其数量，{@link #take} 只在快照内扣减计数。
+     *
+     * <p>
+     * 用于"找配方"这种每 tick 都要跑一遍的判定。直接对着真实库存做试探性扣料再归还，一旦某条
+     * 归还路径漏了（或配方在中途变得不齐备），物品就被永久吞掉；快照判定从根上避免了这件事。
+     */
+    private static final class InputSnapshot {
+
+        private final List<Entry> entries = new ArrayList<>();
+
+        InputSnapshot(List<MTEHatchInputBus> buses) {
+            for (MTEHatchInputBus bus : buses) {
+                for (int slot = 0; slot < bus.mInventory.length; slot++) {
+                    // 与 takeOne 保持一致的取料范围：编程电路槽等非物品槽不参与
+                    if (!bus.isValidSlot(slot)) continue;
+                    ItemStack stack = bus.mInventory[slot];
+                    if (stack == null || stack.stackSize <= 0) continue;
+                    entries.add(new Entry(stack));
+                }
+            }
+        }
+
+        /** 恢复到"盘点时"的存量，供下一个配方重新模拟。 */
+        void reset() {
+            for (Entry entry : entries) entry.remaining = entry.stack.stackSize;
+        }
+
+        /** 模拟取一件与 expected 匹配的物品（expected 为 null 表示任意物品）。 */
+        boolean take(ItemStack expected) {
+            for (Entry entry : entries) {
+                if (entry.remaining <= 0) continue;
+                if (expected != null && !matchesRecipeStack(entry.stack, expected)) continue;
+                entry.remaining--;
+                return true;
+            }
+            return false;
+        }
+
+        private static final class Entry {
+
+            final ItemStack stack;
+            int remaining;
+
+            Entry(ItemStack stack) {
+                this.stack = stack;
+                this.remaining = stack.stackSize;
+            }
         }
     }
 
