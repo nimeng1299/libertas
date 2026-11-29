@@ -11,6 +11,7 @@ import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.ISidedInventory;
+import net.minecraft.item.ItemMonsterPlacer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -21,14 +22,16 @@ import cpw.mods.fml.relauncher.ReflectionHelper;
 import neuvillette.libertas.Libertas;
 import neuvillette.libertas.items.ItemCottonSwab;
 
-/// 神奇的刷怪笼 (magicSpawner) 的 TileEntity: 槽 0 为输入槽 (只收棉签), 槽 1..16 为输出槽。
+/// 神奇的刷怪笼 (magicSpawner) 的 TileEntity: 槽 0 为输入槽 (收棉签或刷怪蛋), 槽 1..16 为输出槽。
 ///
-/// 自由运行的 10 秒时钟走满一轮时, 若输入槽的棉签记录了生物, 就用记录的 EntityList id
-/// 空造一只该生物实例, 置 captureDrops 捕获掉落, 反射调用受保护 EntityLiving#dropFewItems(true, 0)
-/// (SRG func_70628_a, 按"玩家击杀 + 无抢夺"语义掉落, 不真正生成实体/播放死亡事件),
-/// 把捕获的掉落物并堆塞进 16 个输出槽; 放不下则本轮放弃 (计时照常清零, 下轮重试)。
+/// 自由运行的 10 秒时钟走满一轮时, 若输入槽里有"生物模板" (棉签上记录的生物, 或刷怪蛋指定的生物),
+/// 就用对应的 EntityList id 空造一只该生物实例, 置 captureDrops 捕获掉落,
+/// 反射调用受保护 EntityLiving#dropFewItems(true, 0) (SRG func_70628_a, 按"玩家击杀 + 无抢夺"语义掉落,
+/// 不真正生成实体/播放死亡事件), 把捕获的掉落物并堆塞进 16 个输出槽; 放不下则本轮放弃 (计时照常清零, 下轮重试)。
 ///
-/// 自动化 (漏斗/管道) 经 {@link ISidedInventory} 接触物品栏: 可向输入槽投棉签,
+/// 两种模板都不消耗: 棉签是采样工具, 刷怪蛋只是"指定生物"的另一种写法, 常驻输入槽即可一直工作。
+///
+/// 自动化 (漏斗/管道) 经 {@link ISidedInventory} 接触物品栏: 可向输入槽投棉签/刷怪蛋,
 /// 但只能从输出槽抽出 (见 {@link #canExtractItem})。
 public class TileMagicSpawner extends TileEntity implements IInventory, ISidedInventory {
 
@@ -50,6 +53,9 @@ public class TileMagicSpawner extends TileEntity implements IInventory, ISidedIn
     private static final String TAG_TIMER = "KillTimer";
     private static final String TAG_ITEMS = "Items";
     private static final String TAG_SLOT = "Slot";
+    /// 刷怪蛋 NBT 里生物 id 的位置 (EntityTag.id), 只有部分模组的蛋这么写
+    private static final String TAG_ENTITY_TAG = "EntityTag";
+    private static final String TAG_ENTITY_ID = "id";
 
     private final ItemStack[] inventory = new ItemStack[TOTAL_SLOTS];
 
@@ -78,7 +84,7 @@ public class TileMagicSpawner extends TileEntity implements IInventory, ISidedIn
         return worldObj.isBlockIndirectlyGettingPowered(xCoord, yCoord, zCoord);
     }
 
-    /// 输入槽的棉签记录了可生成生物时, 模拟击杀一次并把掉落收进输出槽
+    /// 输入槽的模板指定了可生成生物时, 模拟击杀一次并把掉落收进输出槽
     private void simulateKillIfRecorded() {
         final String entityId = recordedEntityId();
         if (entityId == null) return;
@@ -123,10 +129,36 @@ public class TileMagicSpawner extends TileEntity implements IInventory, ISidedIn
         }
     }
 
-    /// 读取输入槽棉签记录的生物 id, 无棉签/无记录返回 null
+    /// 读取输入槽指定的生物 id (棉签记录 / 刷怪蛋指定), 无模板或模板没写明生物返回 null
     public String recordedEntityId() {
-        final ItemStack swab = inventory[SLOT_INPUT];
-        return swab != null && swab.getItem() instanceof ItemCottonSwab ? ItemCottonSwab.getRecordedEntity(swab) : null;
+        final ItemStack input = inventory[SLOT_INPUT];
+        if (input == null) return null;
+        if (input.getItem() instanceof ItemCottonSwab) return ItemCottonSwab.getRecordedEntity(input);
+        return spawnEggEntityId(input);
+    }
+
+    /// 输入槽可接受的"生物模板": 棉签 (不论是否已记录, 允许先放进去再取), 或指明了有效生物的刷怪蛋
+    public static boolean isSpawnTargetTemplate(ItemStack stack) {
+        if (stack == null) return false;
+        if (stack.getItem() instanceof ItemCottonSwab) return true;
+        return spawnEggEntityId(stack) != null;
+    }
+
+    /// 刷怪蛋 -> 生物 id: 部分模组的蛋把生物写在 NBT EntityTag.id,
+    /// 原版 1.7.10 的蛋则用物品 damage 充当 EntityList 的数字化 id (见 ItemMonsterPlacer#getItemStackDisplayName)。
+    public static String spawnEggEntityId(ItemStack stack) {
+        if (stack == null || !(stack.getItem() instanceof ItemMonsterPlacer)) return null;
+        final NBTTagCompound tag = stack.getTagCompound();
+        if (tag != null && tag.hasKey(TAG_ENTITY_TAG, 10)) {
+            final NBTTagCompound entityTag = tag.getCompoundTag(TAG_ENTITY_TAG);
+            if (entityTag.hasKey(TAG_ENTITY_ID, 8)) {
+                final String id = entityTag.getString(TAG_ENTITY_ID);
+                if (!id.isEmpty()) return id;
+            }
+        }
+        // 原版 1.7.10: damage 即 EntityList 的数字化 id
+        final String byDamage = EntityList.getStringFromID(stack.getItemDamage());
+        return byDamage == null || byDamage.isEmpty() ? null : byDamage;
     }
 
     /// 击杀时钟当前值 (0..KILL_INTERVAL_TICKS), 供 GUI 进度条
@@ -238,10 +270,10 @@ public class TileMagicSpawner extends TileEntity implements IInventory, ISidedIn
     @Override
     public void closeInventory() {}
 
-    /// 只有输入槽收棉签
+    /// 只有输入槽收棉签/刷怪蛋
     @Override
     public boolean isItemValidForSlot(int slot, ItemStack stack) {
-        return slot == SLOT_INPUT && stack != null && stack.getItem() instanceof ItemCottonSwab;
+        return slot == SLOT_INPUT && isSpawnTargetTemplate(stack);
     }
 
     // -----------------------------------------------------------------------

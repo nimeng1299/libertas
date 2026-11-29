@@ -15,8 +15,8 @@ import neuvillette.libertas.ClientProxy;
 import neuvillette.libertas.Libertas;
 import neuvillette.libertas.gui.ModGuiHandler;
 
-/// 神奇的刷怪笼: GUI 内每 10 秒模拟击杀一次棉签记录的生物, 掉落进输出槽
-/// (见 {@link TileMagicSpawner})。右键打开 GUI; 挖掉后内容物随掉落物 NBT 保留,
+/// 神奇的刷怪笼: GUI 内每 10 秒模拟击杀一次输入槽指定的生物 (棉签记录的, 或刷怪蛋指定的),
+/// 掉落进输出槽 (见 {@link TileMagicSpawner})。右键打开 GUI; 挖掉后内容物随掉落物 NBT 保留,
 /// 重新放置即恢复。模型自带发光核心, 方块光照 7。
 public class BlockMagicSpawner extends BlockContainer {
 

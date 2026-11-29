@@ -2,7 +2,6 @@ package neuvillette.libertas.gui;
 
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.I18n;
-import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.StatCollector;
 
@@ -13,8 +12,8 @@ import cpw.mods.fml.relauncher.SideOnly;
 import neuvillette.libertas.blocks.TileMagicSpawner;
 import neuvillette.libertas.items.ItemCottonSwab;
 
-/// 神奇的刷怪笼 GUI: 1 输入槽 (棉签) + 16 输出槽 (4x4), 顶部进度凹槽显示击杀计时 (已执行/总时间),
-/// 输入槽下方显示签上记录与红石暂停状态。背景贴图由 miniElfPortal.png 改制。
+/// 神奇的刷怪笼 GUI: 1 输入槽 (棉签或刷怪蛋) + 16 输出槽 (4x4), 顶部进度凹槽显示击杀计时 (已执行/总时间),
+/// 输入槽下方显示当前模板指向的生物与红石暂停状态。背景贴图由 miniElfPortal.png 改制。
 @SideOnly(Side.CLIENT)
 public class GuiMagicSpawner extends GuiContainer {
 
@@ -72,8 +71,8 @@ public class GuiMagicSpawner extends GuiContainer {
         fontRendererObj.drawString(StatCollector.translateToLocal("libertas.gui.shared.input"), 8, 41, 0x404040);
         fontRendererObj.drawString(StatCollector.translateToLocal("libertas.gui.shared.output"), 96, 41, 0x404040);
 
-        // 输入槽下方: 签上记录的生物 (复用棉签 tooltip 文案; 长名裁到输入区宽度内)
-        fontRendererObj.drawString(recordStatusText(), 8, 72, 0x404040);
+        // 输入槽下方: 当前模板指定的生物 (棉签记录 / 刷怪蛋), 长名裁到输入区宽度内
+        fontRendererObj.drawString(templateStatusText(), 8, 72, 0x404040);
 
         // 红石信号暂停提示
         if (tile.isPausedByRedstone()) {
@@ -98,13 +97,12 @@ public class GuiMagicSpawner extends GuiContainer {
         fontRendererObj.drawString(I18n.format("container.inventory"), 8, ySize - 94, 0x404040);
     }
 
-    /// 签上记录状态的一行字
-    private String recordStatusText() {
-        final ItemStack swab = tile.getStackInSlot(TileMagicSpawner.SLOT_INPUT);
-        final String id = ItemCottonSwab.getRecordedEntity(swab);
-        final String text = id == null ? StatCollector.translateToLocal("tooltip.libertas.cottonSwab.empty")
+    /// 输入槽模板指向的生物 (棉签记录或刷怪蛋) 那一行字
+    private String templateStatusText() {
+        final String id = tile.recordedEntityId();
+        final String text = id == null ? StatCollector.translateToLocal("libertas.gui.magicSpawner.noTarget")
             : StatCollector
-                .translateToLocalFormatted("tooltip.libertas.cottonSwab.recorded", ItemCottonSwab.entityName(id));
+                .translateToLocalFormatted("libertas.gui.magicSpawner.target", ItemCottonSwab.entityName(id));
         return fontRendererObj.trimStringToWidth(text, 72);
     }
 }

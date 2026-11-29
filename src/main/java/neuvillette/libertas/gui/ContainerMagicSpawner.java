@@ -7,9 +7,10 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
 import neuvillette.libertas.blocks.TileMagicSpawner;
-import neuvillette.libertas.items.ItemCottonSwab;
 
 /// 神奇的刷怪笼容器。
+///
+/// 输入槽收"生物模板" (棉签或刷怪蛋), 只占一格; 输出槽只出不进。
 ///
 /// 槽位布局 (与 assets/libertas/textures/gui/magicSpawner.png 一一对应):
 ///
@@ -36,7 +37,7 @@ public class ContainerMagicSpawner extends Container {
     public ContainerMagicSpawner(InventoryPlayer playerInventory, TileMagicSpawner tile) {
         this.tile = tile;
 
-        addSlotToContainer(new SlotSwabInput(tile, TileMagicSpawner.SLOT_INPUT, INPUT_X, INPUT_Y));
+        addSlotToContainer(new SlotTemplateInput(tile, TileMagicSpawner.SLOT_INPUT, INPUT_X, INPUT_Y));
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 4; col++) {
                 addSlotToContainer(
@@ -81,7 +82,7 @@ public class ContainerMagicSpawner extends Container {
             // 机器 → 玩家
             if (!mergeItemStack(stack, PLAYER_SLOT_START, inventorySlots.size(), true)) return null;
         } else {
-            // 玩家 → 输入槽 (SlotSwabInput.isItemValid 只收棉签)
+            // 玩家 → 输入槽 (SlotTemplateInput.isItemValid 只收棉签/刷怪蛋)
             if (!mergeItemStack(stack, 0, TileMagicSpawner.SLOT_OUTPUT_START, false)) return null;
         }
 
@@ -95,16 +96,21 @@ public class ContainerMagicSpawner extends Container {
         return original;
     }
 
-    /// 输入槽: 只收棉签
-    private static class SlotSwabInput extends Slot {
+    /// 输入槽: 只收棉签或刷怪蛋, 且只占一格 (模板放一个就够, 多堆没意义)
+    private static class SlotTemplateInput extends Slot {
 
-        SlotSwabInput(TileMagicSpawner tile, int index, int x, int y) {
+        SlotTemplateInput(TileMagicSpawner tile, int index, int x, int y) {
             super(tile, index, x, y);
         }
 
         @Override
         public boolean isItemValid(ItemStack stack) {
-            return stack != null && stack.getItem() instanceof ItemCottonSwab;
+            return TileMagicSpawner.isSpawnTargetTemplate(stack);
+        }
+
+        @Override
+        public int getSlotStackLimit() {
+            return 1;
         }
     }
 

@@ -183,11 +183,13 @@ libertas.gui.sanguineRite.blocked=§e产物等待输出槽空出
 libertas.gui.sanguineRite.recipes=§7点击查看血之祭坛配方 (NEI)
 tile.magicSpawner.name=神奇的刷怪笼
 container.libertas.magicSpawner=神奇的刷怪笼
-tooltip.libertas.magicSpawner.effect=§7放入棉签: 每 10 秒模拟击杀签上记录的生物，掉落物进入输出槽
+tooltip.libertas.magicSpawner.effect=§7放入棉签或刷怪蛋: 每 10 秒模拟击杀对应的生物，掉落物进入输出槽
 tooltip.libertas.magicSpawner.redstone=§7红石信号激活时暂停工作
 tooltip.libertas.magicSpawner.lore=§o笼中之影每一次消散，都化作琳琅。
 libertas.gui.magicSpawner.paused=§c红石信号: 已暂停
-libertas.gui.magicSpawner.hint=每 10 秒模拟击杀一次签上记录的生物
+libertas.gui.magicSpawner.hint=每 10 秒模拟击杀一次输入槽内的生物
+libertas.gui.magicSpawner.target=§7目标: §f%1$s
+libertas.gui.magicSpawner.noTarget=§8未指定生物
 
 gt.blockmachines.multimachine.minimining.name=迷你矿机
 
